@@ -26,7 +26,6 @@ use bevy_ecs::schedule::SystemSet;
 
 pub mod client;
 
-#[cfg(feature = "server")]
 pub mod server;
 
 pub mod direction;
@@ -64,6 +63,7 @@ pub mod prelude {
     // we also export these types at the top level for easier access
     pub use crate::client::{
         Client, Connect, Connected, Connecting, ConnectionError, Disconnect, Disconnected,
+        PeerMetadata,
     };
 
     #[cfg(feature = "client")]

@@ -3,7 +3,11 @@
 use crate::components::Replicated;
 use crate::control::{Controlled, ControlledBy};
 use crate::hierarchy::ReplicateLike;
-use crate::prelude::{ComponentRegistry, InterpolationTarget, PredictionTarget, Replicate};
+#[cfg(feature = "interpolation")]
+use crate::prelude::InterpolationTarget;
+#[cfg(feature = "prediction")]
+use crate::prelude::PredictionTarget;
+use crate::prelude::{ComponentRegistry, Replicate};
 use crate::registry::ComponentKind;
 use alloc::vec::Vec;
 use bevy_app::{App, Plugin, PostUpdate};
@@ -14,19 +18,17 @@ use bevy_ecs::lifecycle::HookContext;
 use bevy_ecs::prelude::*;
 use bevy_ecs::query::QuerySingleError;
 use bevy_ecs::world::DeferredWorld;
-use bevy_reflect::Reflect;
+use bevy_reflect::{Reflect, prelude::ReflectDefault};
 use bevy_utils::prelude::DebugName;
 use core::any::TypeId;
 use core::hash::{Hash, Hasher};
-use core::ops::Deref;
 use lightyear_connection::client::Connected;
 use lightyear_connection::host::HostClient;
-use lightyear_core::prelude::{LocalTimeline, NetworkTimeline, Tick};
-use lightyear_link::prelude::Server;
+use lightyear_core::prelude::{LocalTimeline, Tick};
 #[allow(unused_imports)]
 use tracing::{debug, error, info, trace, warn};
 #[cfg(feature = "client")]
-use {lightyear_core::prelude::SyncEvent, lightyear_sync::prelude::client::Input};
+use {lightyear_core::prelude::SyncEvent, lightyear_sync::prelude::client::InputTimelineConfig};
 
 type EntityHashMap<K, V> = bevy_platform::collections::HashMap<K, V, EntityHash>;
 
@@ -65,27 +67,24 @@ impl PreSpawnedPlugin {
     /// For all newly added prespawn hashes, register them in the prediction manager
     pub(crate) fn register_prespawn_hashes(
         trigger: On<Add, PreSpawned>,
+        timeline: Res<LocalTimeline>,
         query: Query<
             &PreSpawned,
             // run this only when the component was added on a client-spawned entity (not server-replicated)
             Without<Replicated>,
         >,
-        mut manager_query: Query<
-            (&LocalTimeline, &mut PreSpawnedReceiver),
-            (With<Connected>, Without<HostClient>),
-        >,
+        mut manager_query: Query<&mut PreSpawnedReceiver, (With<Connected>, Without<HostClient>)>,
     ) {
         let entity = trigger.entity;
+        let tick = timeline.tick();
         if let Ok(prespawn) = query.get(entity)
-            && let Ok((timeline, mut prespawned_receiver)) = match prespawn.receiver {
+            && let Ok(mut prespawned_receiver) = match prespawn.receiver {
                 None => manager_query.single_mut(),
                 Some(receiver) => manager_query
                     .get_mut(receiver)
                     .map_err(|_| QuerySingleError::NoEntities(DebugName::borrowed(""))),
             }
         {
-            let tick = timeline.tick();
-
             // the hash can be None when PreSpawned is inserted, but the component
             // hook will calculate it, so it can't be None here.
             let hash = prespawn
@@ -127,12 +126,12 @@ impl PreSpawnedPlugin {
     /// Cleanup the client prespawned entities for which we couldn't find a mapped server entity
     pub(crate) fn pre_spawned_player_object_cleanup(
         mut commands: Commands,
-        manager_query: Single<(&LocalTimeline, &mut PreSpawnedReceiver)>,
+        local_timeline: Res<LocalTimeline>,
+        manager_query: Single<&mut PreSpawnedReceiver>,
     ) {
-        let (timeline, mut manager) = manager_query.into_inner();
-        // enable split borrows
+        let tick = local_timeline.tick();
+        let mut manager = manager_query.into_inner();
         let manager = &mut *manager;
-        let tick = timeline.tick();
 
         // TODO: choose a past tick based on the replication frequency received.
         let past_tick = tick - 50;
@@ -186,7 +185,7 @@ impl PreSpawnedPlugin {
 /// ```
 #[derive(Component)]
 #[component(on_add = PreSpawned::on_add)]
-#[reflect(Component)]
+#[reflect(Component, Default)]
 pub struct PreSpawned {
     // TODO: be able to specify for which receiver this pre-spawned entity is?
     /// The hash that will identify the spawned entity
@@ -309,7 +308,7 @@ impl PreSpawnedReceiver {
 
     #[cfg(feature = "client")]
     pub(crate) fn handle_tick_sync(
-        trigger: On<SyncEvent<Input>>,
+        trigger: On<SyncEvent<InputTimelineConfig>>,
         mut manager: Single<&mut Self, With<Connected>>,
     ) {
         manager
@@ -335,22 +334,7 @@ impl PreSpawned {
 
         // Compute the hash of the prespawned entity by hashing the type of all its components along with the tick at which it was created
         // ignore replicated entities, we only want to iterate through entities spawned on the client directly
-        let tick = if let Some(receiver) = prespawned_obj.receiver
-            && let Some(local_timeline) = deferred_world.get::<LocalTimeline>(receiver)
-        {
-            local_timeline.tick()
-        } else {
-            // TODO: cache the query state in a resource to avoid re-creating a QueryState every time the hook runs? (which would mean re-processing all archetypes)
-            let mut query_state = QueryState::<
-                &LocalTimeline,
-                Or<(With<Server>, With<PreSpawnedReceiver>)>,
-            >::try_new(deferred_world.deref())
-            .unwrap();
-            query_state
-                .single(deferred_world.deref())
-                .expect("No Server or Client with PreSpawnedReceiver was found")
-                .tick()
-        };
+        let tick = deferred_world.resource::<LocalTimeline>().tick();
         let components = deferred_world.components();
         let component_registry = deferred_world.resource::<ComponentRegistry>();
         let entity_ref = deferred_world.entity(entity);
@@ -408,14 +392,17 @@ pub(crate) fn compute_default_hash(
         .filter_map(|component_id| {
             if let Some(type_id) = components.get_info(component_id).unwrap().type_id() {
                 // ignore some book-keeping components that are included in the component registry
-                if type_id != TypeId::of::<PreSpawned>()
+                #[allow(unused_mut)]
+                let mut keep = type_id != TypeId::of::<PreSpawned>()
                     && type_id != TypeId::of::<Controlled>()
                     && type_id != TypeId::of::<ReplicateLike>()
                     && type_id != TypeId::of::<Replicate>()
-                    && type_id != TypeId::of::<PredictionTarget>()
-                    && type_id != TypeId::of::<InterpolationTarget>()
-                    && type_id != TypeId::of::<ControlledBy>()
-                {
+                    && type_id != TypeId::of::<ControlledBy>();
+                #[cfg(feature = "prediction")]
+                let keep = keep && type_id != TypeId::of::<PredictionTarget>();
+                #[cfg(feature = "interpolation")]
+                let keep = keep && type_id != TypeId::of::<InterpolationTarget>();
+                if keep {
                     return component_registry
                         .kind_map
                         .net_id(&ComponentKind::from(type_id))

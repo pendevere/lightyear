@@ -1,0 +1,58 @@
+diff a/lightyear_transport/src/plugin.rs b/lightyear_transport/src/plugin.rs	(rejected hunks)
+@@ -27,7 +27,7 @@ use lightyear_serde::{SerializationError, ToBytes};
+ #[cfg(feature = "metrics")]
+ use lightyear_utils::metrics::TimerGauge;
+ #[allow(unused_imports)]
+-use tracing::{error, info, trace, warn};
++use tracing::{debug, error, info, trace, warn};
+ 
+ #[deprecated(note = "Use TransportSystems instead")]
+ pub type TransportSet = TransportSystems;
+@@ -66,7 +66,6 @@ impl TransportPlugin {
+         #[cfg(feature = "metrics")]
+         let _timer = TimerGauge::new("transport/recv");
+ 
+-
+         #[cfg(feature = "std")]
+         let query = query.par_iter_mut();
+         #[cfg(not(feature = "std"))]
+@@ -229,13 +228,14 @@ impl TransportPlugin {
+                                     .get_mut(&channel_kind)
+                                     .ok_or(PacketError::ChannelNotFound)?;
+ 
++                                sender_metadata.sender.receive_ack(&message_ack);
++
+                                 if message_ack.fragment_id.is_none() {
+                                     trace!(
+                                         "Acked message in packet: channel={:?},message_ack={:?}",
+                                         sender_metadata.name, message_ack
+                                     );
+                                     sender_metadata.message_acks.push(message_ack.message_id);
+-                                    sender_metadata.sender.receive_ack(&message_ack);
+                                 } else if let Entry::Occupied(mut entry) = transport.fragment_acks.entry(message_ack.message_id) {
+                                         let num_fragments = entry.get_mut();
+                                         *num_fragments -= 1;
+@@ -246,7 +246,6 @@ impl TransportPlugin {
+                                                 sender_metadata.name, message_ack
+                                             );
+                                             sender_metadata.message_acks.push(message_ack.message_id);
+-                                            sender_metadata.sender.receive_ack(&message_ack);
+                                         }
+                                     }
+                             }
+@@ -354,14 +353,12 @@ impl TransportPlugin {
+                             }
+                             transport.packet_to_message_map
+                                 .entry(packet.packet_id)
+-                                // we could have some old data from wrapped PacketIds, so we start by clearing
+-                                .and_modify(|v| v.clear())
+                                 .or_default()
+                                 .push((*channel_kind, MessageAck {
+                                     message_id: metadata.message,
+                                     fragment_id: metadata.fragment_index,
+                                 }));
+-
++                            trace!(?transport.packet_to_message_map, "packet to message");
+                         }
+                         Ok::<(), PacketError>(())
+                     }).inspect_err(|e| error!("Error updating packet to message ack: {e:?}")).ok();

@@ -4,12 +4,10 @@ use crate::protocol::{CompA, CompDisabled, CompReplicateOnce};
 use crate::stepper::*;
 use bevy::prelude::{Name, default};
 use lightyear_connection::network_target::NetworkTarget;
-use lightyear_core::prelude::{LocalTimeline, NetworkTimeline};
+use lightyear_core::prelude::LocalTimeline;
 use lightyear_messages::MessageManager;
 use lightyear_replication::control::{ControlledBy, ControlledByRemote};
-use lightyear_replication::prelude::{
-    ComponentReplicationOverride, ComponentReplicationOverrides, Replicate, ReplicationSender,
-};
+use lightyear_replication::prelude::*;
 use lightyear_sync::prelude::InputTimeline;
 use test_log::test;
 use tracing::info;
@@ -23,6 +21,10 @@ fn test_spawn() {
         .world_mut()
         .spawn((Replicate::to_server(),))
         .id();
+    let state = stepper
+        .client_app()
+        .world()
+        .get::<ReplicationState>(client_entity);
     // TODO: might need to step more when syncing to avoid receiving updates from the past?
     stepper.frame_step(1);
     stepper
@@ -92,7 +94,7 @@ fn test_spawn_new_connection() {
         .unwrap();
 
     // second client connects
-    stepper.new_client(ClientType::Netcode);
+    stepper.new_client(ClientType::Netcode, None);
     stepper.init();
 
     // make sure the entity is also replicated to the newly connected client
@@ -280,27 +282,27 @@ fn test_component_update_after_tick_wrap() {
     // we increase the ticks in 2 steps (otherwise we would directly go over tick wrapping and the tick cleanup
     // systems would not run)
     stepper
-        .client_mut(0)
-        .get_mut::<LocalTimeline>()
-        .unwrap()
-        .apply_duration(tick_duration * ((u16::MAX / 3 + 10) as u32), tick_duration);
+        .client_app()
+        .world_mut()
+        .resource_mut::<LocalTimeline>()
+        .apply_delta((u16::MAX / 3 + 10) as i16);
     stepper
-        .client_of_mut(0)
-        .get_mut::<LocalTimeline>()
-        .unwrap()
-        .apply_duration(tick_duration * ((u16::MAX / 3 + 10) as u32), tick_duration);
+        .server_app
+        .world_mut()
+        .resource_mut::<LocalTimeline>()
+        .apply_delta((u16::MAX / 3 + 10) as i16);
     stepper.frame_step(1);
 
     stepper
-        .client_mut(0)
-        .get_mut::<LocalTimeline>()
-        .unwrap()
-        .apply_duration(tick_duration * ((u16::MAX / 3 + 10) as u32), tick_duration);
+        .client_app()
+        .world_mut()
+        .resource_mut::<LocalTimeline>()
+        .apply_delta((u16::MAX / 3 + 10) as i16);
     stepper
-        .client_of_mut(0)
-        .get_mut::<LocalTimeline>()
-        .unwrap()
-        .apply_duration(tick_duration * ((u16::MAX / 3 + 10) as u32), tick_duration);
+        .server_app
+        .world_mut()
+        .resource_mut::<LocalTimeline>()
+        .apply_delta((u16::MAX / 3 + 10) as i16);
     stepper.frame_step(1);
 
     stepper
@@ -362,6 +364,55 @@ fn test_component_remove() {
             .entity(server_entity)
             .get::<CompA>()
             .is_none()
+    );
+}
+
+/// Check that component removes are not replicated if the entity does not have Replicating
+#[test]
+fn test_component_remove_not_replicating() {
+    let mut stepper = ClientServerStepper::from_config(StepperConfig::single());
+
+    let client_entity = stepper
+        .client_app()
+        .world_mut()
+        .spawn((Replicate::to_server(), CompA(1.0)))
+        .id();
+    stepper.frame_step(1);
+    let server_entity = stepper
+        .client_of(0)
+        .get::<MessageManager>()
+        .unwrap()
+        .entity_mapper
+        .get_local(client_entity)
+        .unwrap();
+    assert_eq!(
+        stepper
+            .server_app
+            .world()
+            .entity(server_entity)
+            .get::<CompA>()
+            .expect("component missing"),
+        &CompA(1.0)
+    );
+
+    stepper
+        .client_app()
+        .world_mut()
+        .entity_mut(client_entity)
+        .remove::<Replicating>();
+    stepper
+        .client_app()
+        .world_mut()
+        .entity_mut(client_entity)
+        .remove::<CompA>();
+    stepper.frame_step(1);
+    assert!(
+        stepper
+            .server_app
+            .world()
+            .entity(server_entity)
+            .get::<CompA>()
+            .is_some()
     );
 }
 
@@ -635,7 +686,6 @@ fn test_component_replicate_once_overrides() {
 fn test_component_disabled_overrides() {
     let mut stepper = ClientServerStepper::from_config(StepperConfig::single());
 
-    info!("start");
     let client_entity = stepper
         .client_app()
         .world_mut()
@@ -784,24 +834,15 @@ fn test_reinsert_replicate() {
         .get_local(client_entity)
         .expect("entity is not present in entity map");
 
-    assert_eq!(
+    assert!(
         stepper
             .client_app()
             .world()
-            .get::<Replicate>(client_entity)
+            .get::<ReplicationState>(client_entity)
             .unwrap()
-            .senders()
-            .collect::<Vec<_>>(),
-        vec![client_sender]
+            .state()
+            .contains_key(&client_sender)
     );
-    let replicated_entities = &stepper
-        .client_app()
-        .world()
-        .get::<ReplicationSender>(client_sender)
-        .unwrap()
-        .replicated_entities;
-    assert_eq!(replicated_entities.len(), 1);
-    assert!(replicated_entities.contains_key(&client_entity));
 
     stepper
         .client_app()
@@ -810,22 +851,13 @@ fn test_reinsert_replicate() {
         .insert(Replicate::to_server());
     stepper.frame_step(1);
 
-    assert_eq!(
+    assert!(
         stepper
             .client_app()
             .world()
-            .get::<Replicate>(client_entity)
+            .get::<ReplicationState>(client_entity)
             .unwrap()
-            .senders()
-            .collect::<Vec<_>>(),
-        vec![client_sender]
+            .state()
+            .contains_key(&client_sender)
     );
-    let replicated_entities = &stepper
-        .client_app()
-        .world()
-        .get::<ReplicationSender>(client_sender)
-        .unwrap()
-        .replicated_entities;
-    assert_eq!(replicated_entities.len(), 1);
-    assert!(replicated_entities.contains_key(&client_entity));
 }

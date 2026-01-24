@@ -6,7 +6,7 @@ use bevy_derive::{Deref, DerefMut};
 use bevy_ecs::component::{Component, Mutable};
 use bevy_ecs::entity::Entity;
 use bevy_ecs::event::{EntityEvent, Event};
-use bevy_ecs::prelude::On;
+use bevy_ecs::prelude::{On, Resource};
 use bevy_ecs::query::With;
 use bevy_ecs::system::{Query, ResMut};
 use bevy_reflect::Reflect;
@@ -15,30 +15,32 @@ use core::ops::{Deref, DerefMut};
 use core::time::Duration;
 
 /// A timeline defines an independent progression of time.
+///
+/// A given entity can be associated with multiple timelines.
+/// Each Timeline is associated with a [`TimelineConfig`] component that is used to
+/// configure the timeline.
 #[derive(Default, Debug, Clone, Reflect)]
-pub struct Timeline<T: TimelineContext> {
-    pub context: T,
+pub struct Timeline<T: TimelineConfig> {
+    pub context: T::Context,
     pub now: TickInstant,
     #[reflect(ignore)]
     pub marker: core::marker::PhantomData<T>,
 }
 
-impl<T: TimelineContext> From<T> for Timeline<T> {
-    fn from(value: T) -> Self {
-        Self {
-            context: value,
-            now: Default::default(),
-            marker: Default::default(),
-        }
-    }
-}
+/// Configuration for a [`Timeline`].
+///
+/// The user should only modify the configuration.
+pub trait TimelineConfig: Component + Send + Sync + Sized + 'static {
+    /// Contextual data associated with this timeline configuration; used by the timeline's internals
+    type Context;
 
-pub trait TimelineContext: Send + Sync + 'static {}
+    type Timeline: NetworkTimeline + Default;
+}
 
 // TODO: should we get rid of this trait and just use the Timeline<T> struct?
 //  maybe a trait gives us more options in the future
 pub trait NetworkTimeline: Component<Mutability = Mutable> {
-    type Context: TimelineContext;
+    type Config: TimelineConfig;
     const PAUSED_DURING_ROLLBACK: bool = true;
 
     /// Estimate of the current time in the [`Timeline`]
@@ -57,12 +59,10 @@ pub trait NetworkTimeline: Component<Mutability = Mutable> {
     }
 }
 
-impl<T: NetworkTimeline> TimelineContext for T {}
-
-impl<C: TimelineContext, T: Component<Mutability = Mutable> + DerefMut<Target = Timeline<C>>>
+impl<C: TimelineConfig, T: Component<Mutability = Mutable> + DerefMut<Target = Timeline<C>>>
     NetworkTimeline for T
 {
-    type Context = C;
+    type Config = C;
 
     /// Estimate of the current time in the [`Timeline`]
     fn now(&self) -> TickInstant {
@@ -86,15 +86,15 @@ impl<C: TimelineContext, T: Component<Mutability = Mutable> + DerefMut<Target = 
     }
 }
 
-impl<T: TimelineContext> Deref for Timeline<T> {
-    type Target = T;
+impl<T: TimelineConfig> Deref for Timeline<T> {
+    type Target = T::Context;
 
     fn deref(&self) -> &Self::Target {
         &self.context
     }
 }
 
-impl<T: TimelineContext> DerefMut for Timeline<T> {
+impl<T: TimelineConfig> DerefMut for Timeline<T> {
     fn deref_mut(&mut self) -> &mut Self::Target {
         &mut self.context
     }
@@ -103,20 +103,26 @@ impl<T: TimelineContext> DerefMut for Timeline<T> {
 /// The local timeline that matches [`Time<Virtual>`]
 /// - the Tick is incremented every FixedUpdate (including during rollback)
 /// - the overstep is set by the overstep of [`Time<Fixed>`]
-#[derive(Default, Clone, Reflect)]
-pub struct Local;
+#[derive(Resource, Deref, DerefMut, Default, Clone, Reflect)]
+pub struct LocalTimeline {
+    tick: Tick,
+}
 
-impl TimelineContext for Local {}
+impl LocalTimeline {
+    /// Get the current tick
+    pub fn tick(&self) -> Tick {
+        self.tick
+    }
 
-#[derive(Component, Deref, DerefMut, Default, Clone, Reflect)]
-pub struct LocalTimeline(Timeline<Local>);
+    /// Increment the LocalTimeline by `delta`
+    pub fn apply_delta(&mut self, delta: i16) {
+        self.tick = self.tick + delta;
+    }
+}
 
 /// Increment the local tick at each FixedUpdate
-pub(crate) fn increment_local_tick(mut query: Query<&mut LocalTimeline>) {
-    query.iter_mut().for_each(|mut t| {
-        t.apply_delta(TickDelta::from_i16(1));
-        // trace!("Timeline::advance: now: {:?}, duration: {:?}", t.now(), duration);
-    })
+pub(crate) fn increment_local_tick(mut timeline: ResMut<LocalTimeline>) {
+    timeline.tick += 1;
 }
 
 pub struct NetworkTimelinePlugin<T> {
@@ -157,13 +163,13 @@ impl TimelinePlugin {
 
 impl Plugin for TimelinePlugin {
     fn build(&self, app: &mut App) {
+        app.init_resource::<LocalTimeline>();
         app.insert_resource(TickDuration(self.tick_duration));
         app.world_mut()
             .resource_mut::<Time<Fixed>>()
             .set_timestep(self.tick_duration);
         app.add_observer(Self::update_tick_duration);
 
-        app.add_plugins(NetworkTimelinePlugin::<LocalTimeline>::default());
         app.add_systems(FixedFirst, increment_local_tick);
     }
 
@@ -174,7 +180,7 @@ impl Plugin for TimelinePlugin {
 }
 
 #[derive(EntityEvent, Debug)]
-pub struct SyncEvent<T: TimelineContext> {
+pub struct SyncEvent<T: TimelineConfig> {
     /// Entity holding a [`Timeline`]
     pub entity: Entity,
     // NOTE: it's inconvenient to re-sync the Timeline from a TickInstant to another TickInstant,
@@ -182,10 +188,10 @@ pub struct SyncEvent<T: TimelineContext> {
     //  to update the LocalTimeline
     /// Delta in number of ticks to apply to the timeline
     pub tick_delta: i16,
-    pub marker: core::marker::PhantomData<T>,
+    marker: core::marker::PhantomData<T>,
 }
 
-impl<T: TimelineContext> SyncEvent<T> {
+impl<T: TimelineConfig> SyncEvent<T> {
     pub fn new(entity: Entity, tick_delta: i16) -> Self {
         SyncEvent {
             entity,
@@ -195,13 +201,13 @@ impl<T: TimelineContext> SyncEvent<T> {
     }
 }
 
-impl<T: TimelineContext> Clone for SyncEvent<T> {
+impl<T: TimelineConfig> Clone for SyncEvent<T> {
     fn clone(&self) -> Self {
         *self
     }
 }
 
-impl<T: TimelineContext> Copy for SyncEvent<T> {}
+impl<T: TimelineConfig> Copy for SyncEvent<T> {}
 
 /// Marker component inserted on the Link if we are currently in rollback
 ///

@@ -52,6 +52,7 @@ pub enum ClientType {
     Host,
     Raw,
     Netcode,
+    #[cfg(feature = "steam")]
     Steam,
 }
 
@@ -59,6 +60,7 @@ pub enum ClientType {
 pub enum ServerType {
     Raw,
     Netcode,
+    #[cfg(feature = "steam")]
     Steam,
 }
 
@@ -69,6 +71,8 @@ pub struct StepperConfig {
     pub clients: Vec<ClientType>,
     pub server: ServerType,
     pub init: bool,
+    pub server_registry: Option<MetricsRegistry>,
+    pub client_registry: Option<MetricsRegistry>,
     pub avian_mode: AvianReplicationMode,
 }
 
@@ -81,6 +85,8 @@ impl StepperConfig {
             clients: vec![ClientType::Netcode],
             server: ServerType::Netcode,
             init: true,
+            server_registry: None,
+            client_registry: None,
             avian_mode: AvianReplicationMode::default(),
         }
     }
@@ -93,6 +99,8 @@ impl StepperConfig {
             clients: vec![ClientType::Host, ClientType::Netcode],
             server: ServerType::Netcode,
             init: true,
+            server_registry: None,
+            client_registry: None,
             avian_mode: AvianReplicationMode::default(),
         }
     }
@@ -104,6 +112,8 @@ impl StepperConfig {
             clients: vec![ClientType::Netcode; n],
             server: ServerType::Netcode,
             init: true,
+            server_registry: None,
+            client_registry: None,
             avian_mode: AvianReplicationMode::default(),
         }
     }
@@ -115,6 +125,8 @@ impl StepperConfig {
             clients,
             server,
             init: true,
+            server_registry: None,
+            client_registry: None,
             avian_mode: AvianReplicationMode::default(),
         }
     }
@@ -127,9 +139,10 @@ impl ClientServerStepper {
             config.frame_duration,
             config.server,
             config.avian_mode,
+            config.server_registry.clone(),
         );
         for client_type in config.clients {
-            stepper.new_client(client_type);
+            stepper.new_client(client_type, config.client_registry.clone());
         }
         if config.init {
             stepper.init();
@@ -144,6 +157,7 @@ impl ClientServerStepper {
         frame_duration: Duration,
         server_type: ServerType,
         avian_mode: AvianReplicationMode,
+        metrics_registry: Option<MetricsRegistry>,
     ) -> Self {
         let mut server_app = App::new();
         // NOTE: we add LogPlugin so that tracing works
@@ -153,7 +167,9 @@ impl ClientServerStepper {
             StatesPlugin,
             InputPlugin,
             LogPlugin::default(),
+            MetricsPlugin::new(metrics_registry),
         ));
+        #[cfg(feature = "steam")]
         if matches!(server_type, ServerType::Steam) {
             // the steam resources need to be added before the ServerPlugins
             server_app.add_steam_resources(STEAM_APP_ID);
@@ -172,6 +188,7 @@ impl ClientServerStepper {
                     lightyear_netcode::server_plugin::NetcodeConfig::default(),
                 ));
             }
+            #[cfg(feature = "steam")]
             ServerType::Steam => {
                 let server_addr =
                     SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, SERVER_PORT));
@@ -196,7 +213,11 @@ impl ClientServerStepper {
         }
     }
 
-    pub fn new_client(&mut self, client_type: ClientType) -> usize {
+    pub fn new_client(
+        &mut self,
+        client_type: ClientType,
+        metrics_registry: Option<MetricsRegistry>,
+    ) -> usize {
         let mut client_app = App::new();
         client_app.add_plugins((
             MinimalPlugins,
@@ -204,8 +225,10 @@ impl ClientServerStepper {
             StatesPlugin,
             InputPlugin,
             LogPlugin::default(),
+            MetricsPlugin::new(metrics_registry),
         ));
 
+        #[cfg(feature = "steam")]
         if client_type == ClientType::Steam {
             // the steam resources need to be added before the ClientPlugins
             client_app.add_steam_resources(STEAM_APP_ID);
@@ -273,6 +296,7 @@ impl ClientServerStepper {
             ClientType::Netcode => {
                 client.insert(NetcodeClient::new(auth, NetcodeConfig::default()).unwrap());
             }
+            #[cfg(feature = "steam")]
             ClientType::Steam => {
                 client.insert(SteamClientIo {
                     target: ConnectTarget::Addr(SERVER_ADDR),
@@ -343,6 +367,7 @@ impl ClientServerStepper {
             frame_duration,
             server_type,
             AvianReplicationMode::default(),
+            None,
         )
     }
 
@@ -354,18 +379,11 @@ impl ClientServerStepper {
     pub fn client_tick(&self, id: usize) -> Tick {
         self.client_apps[id]
             .world()
-            .entity(self.client_entities[id])
-            .get::<LocalTimeline>()
-            .unwrap()
+            .resource::<LocalTimeline>()
             .tick()
     }
     pub fn server_tick(&self) -> Tick {
-        self.server_app
-            .world()
-            .entity(self.server_entity)
-            .get::<LocalTimeline>()
-            .unwrap()
-            .tick()
+        self.server_app.world().resource::<LocalTimeline>().tick()
     }
 
     pub fn host_client(&self) -> EntityRef<'_> {

@@ -1,0 +1,28 @@
+diff a/lightyear_core/src/timeline.rs b/lightyear_core/src/timeline.rs	(rejected hunks)
+@@ -48,6 +48,8 @@ pub trait NetworkTimeline: Component<Mutability = Mutable> {
+ 
+     fn overstep(&self) -> Overstep;
+ 
++    fn set_now(&mut self, now: TickInstant);
++
+     fn apply_delta(&mut self, delta: TickDelta);
+ 
+     fn apply_duration(&mut self, duration: Duration, tick_duration: Duration) {
+@@ -68,11 +70,15 @@ impl<C: TimelineContext, T: Component<Mutability = Mutable> + DerefMut<Target =
+     }
+ 
+     fn tick(&self) -> Tick {
+-        self.now().tick
++        self.now().tick()
+     }
+ 
+     fn overstep(&self) -> Overstep {
+-        self.now().overstep
++        self.now().overstep()
++    }
++
++    fn set_now(&mut self, now: TickInstant) {
++        self.now = now;
+     }
+ 
+     fn apply_delta(&mut self, delta: TickDelta) {

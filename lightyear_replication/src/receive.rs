@@ -19,18 +19,20 @@ use lightyear_transport::packet::message::MessageId;
 #[allow(unused_imports)]
 use tracing::{debug, error, info, trace, trace_span, warn};
 
+use crate::authority::AuthorityBroker;
 use crate::plugin::ReplicationSystems;
-use crate::prelude::{Persistent, PreSpawned, ReplicationGroupId, ReplicationSender};
+use crate::prelude::{
+    PerSenderReplicationState, Persistent, PreSpawned, ReplicationGroupId, ReplicationSender,
+    ReplicationState,
+};
 use crate::prespawn::PreSpawnedReceiver;
 use crate::registry::buffered::{BufferedChanges, BufferedEntity};
-use crate::send::sender::ReplicationStatus;
 use crate::{plugin, prespawn};
 use lightyear_connection::client::{Connected, Disconnected, PeerMetadata};
 use lightyear_connection::host::HostClient;
 use lightyear_core::id::{PeerId, RemoteId};
 use lightyear_core::interpolation::Interpolated;
 use lightyear_core::prelude::{LocalTimeline, Predicted};
-use lightyear_core::timeline::NetworkTimeline;
 use lightyear_messages::MessageManager;
 use lightyear_messages::plugin::MessageSystems;
 use lightyear_messages::prelude::{MessageReceiver, RemoteEvent};
@@ -40,7 +42,7 @@ use lightyear_utils::metrics::{DormantTimerGauge, TimerGauge};
 #[cfg(feature = "trace")]
 use tracing::{Level, instrument};
 #[cfg(feature = "client")]
-use {lightyear_core::prelude::SyncEvent, lightyear_sync::prelude::client::Input};
+use {lightyear_core::prelude::SyncEvent, lightyear_sync::prelude::client::InputTimelineConfig};
 
 type EntityHashMap<K, V> = HashMap<K, V, EntityHash>;
 
@@ -128,19 +130,24 @@ impl ReplicationReceivePlugin {
                 With<Connected>,
                 With<ReplicationReceiver>,
                 With<MessageManager>,
-                With<LocalTimeline>,
             ),
         >,
+        authority: &mut QueryState<Entity, With<AuthorityBroker>>,
         // buffer to avoid allocations
         mut receiver_entities: Local<Vec<(Entity, PeerId)>>,
     ) {
         #[cfg(feature = "metrics")]
         let _timer = TimerGauge::new("replication/apply");
 
+        let tick = world.resource::<LocalTimeline>().tick();
+
         // we first collect the entities we need into a buffer
         // We cannot use query.iter() and &mut World at the same time as this would be UB because they both access Archetypes
         // See https://discord.com/channels/691052431525675048/1358658786851684393/1358793406679355593
         receiver_entities.extend(query.iter(world).map(|(e, remote_id)| (e, remote_id.0)));
+
+        // get the server entity to update the AuthorityBroker state
+        let server_entity = authority.single(world).ok();
 
         // SAFETY: the other uses of `world` won't access the ComponentRegistry
         let unsafe_world = world.as_unsafe_world_cell();
@@ -154,34 +161,31 @@ impl ReplicationReceivePlugin {
                 let span = trace_span!("receive", entity = ?entity);
                 let _guard = span.enter();
                 let unsafe_world = world.as_unsafe_world_cell();
-                // Get the list of entities which we might have authority over
-                // SAFETY: all these accesses don't conflict with each other. We need these because there is no `world.entity_mut::<QueryData>` function
-                let authority_map = unsafe { unsafe_world.world_mut() }
-                    .get::<ReplicationSender>(entity)
-                    .as_ref()
-                    .map(|s| &s.replicated_entities);
+                // TODO: put authority behind feature flag
+                // If the receiver also has a ReplicationSender, than we need to handle authority
+                // SAFETY: all these accesses don't conflict with the way we use World, which is to spawn new entities
+                //  from the replication messages
+                let mut entity_mut = unsafe { unsafe_world.world_mut() }.entity_mut(entity);
+                let (needs_authority, mut receiver, mut manager) = unsafe {
+                    entity_mut
+                        .get_components_mut_unchecked::<(
+                            Has<ReplicationSender>,
+                            &mut ReplicationReceiver,
+                            &mut MessageManager,
+                        )>()
+                        .unwrap()
+                };
 
-                // SAFETY: all these accesses don't conflict with each other. We need these because there is no `world.entity_mut::<QueryData>` function
-                let mut receiver = unsafe { unsafe_world.world_mut() }
-                    .get_mut::<ReplicationReceiver>(entity)
-                    .unwrap();
-                // let client_of = unsafe { unsafe_world.world_mut() }.get::<ClientOf>(entity);
-                let mut manager = unsafe { unsafe_world.world_mut() }
-                    .get_mut::<MessageManager>(entity)
-                    .unwrap();
-                let local_timeline = unsafe { unsafe_world.world_mut() }
-                    .get::<LocalTimeline>(entity)
-                    .unwrap();
                 // SAFETY: the world will only be used to apply replication updates, which doesn't conflict with other accesses
                 let world = unsafe { unsafe_world.world_mut() };
 
-                let tick = local_timeline.tick();
                 receiver.apply_world(
                     world,
                     entity,
                     remote_peer,
                     &mut manager.entity_mapper,
-                    authority_map,
+                    needs_authority,
+                    server_entity,
                     component_registry,
                     tick,
                 );
@@ -191,7 +195,7 @@ impl ReplicationReceivePlugin {
 
     #[cfg(feature = "client")]
     pub(crate) fn on_sync_event(
-        trigger: On<SyncEvent<Input>>,
+        trigger: On<SyncEvent<InputTimelineConfig>>,
         mut receiver: Query<&mut ReplicationReceiver>,
     ) {
         receiver.iter_mut().for_each(|mut receiver| {
@@ -394,7 +398,8 @@ impl ReplicationReceiver {
         receiver_entity: Entity,
         remote: PeerId,
         remote_entity_map: &mut RemoteEntityMap,
-        authority_map: Option<&EntityIndexMap<ReplicationStatus>>,
+        needs_authority: bool,
+        server_entity: Option<Entity>,
         component_registry: &ComponentRegistry,
         current_tick: Tick,
     ) {
@@ -438,7 +443,8 @@ impl ReplicationReceiver {
                         remote_tick,
                         message,
                         remote_entity_map,
-                        authority_map,
+                        needs_authority,
+                        server_entity,
                         &mut self.buffer,
                     );
                 }
@@ -492,13 +498,13 @@ impl ReplicationReceiver {
                     }
                     channel.apply_updates_message(
                         world,
+                        receiver_entity,
                         remote,
                         component_registry,
                         remote_tick,
                         is_history,
                         message,
                         remote_entity_map,
-                        authority_map,
                     );
                 }
             })
@@ -734,15 +740,26 @@ impl GroupChannel {
         remote_tick: Tick,
         message: ActionsMessage,
         remote_entity_map: &mut RemoteEntityMap,
-        authority_map: Option<&EntityIndexMap<ReplicationStatus>>,
+        needs_authority: bool,
+        server_entity: Option<Entity>,
         temp_write_buffer: &mut BufferedChanges,
     ) {
-        let insert_sync_components = |predicted: bool,
-                                      interpolated: bool,
+        let insert_sync_components = |#[cfg(feature = "prediction")] predicted: bool,
+                                      #[cfg(feature = "interpolation")] interpolated: bool,
                                       entity: &mut EntityWorldMut,
                                       remote_tick: Tick| {
             #[cfg(any(feature = "interpolation", feature = "prediction"))]
-            if interpolated || predicted {
+            let mut add_confirmed = false;
+            #[cfg(feature = "interpolation")]
+            if interpolated {
+                add_confirmed = true;
+            }
+            #[cfg(feature = "prediction")]
+            if predicted {
+                add_confirmed = true;
+            }
+            #[cfg(any(feature = "interpolation", feature = "prediction"))]
+            if add_confirmed {
                 entity.insert(ConfirmedTick { tick: remote_tick });
             }
             #[cfg(feature = "interpolation")]
@@ -779,7 +796,9 @@ impl GroupChannel {
         let world_clone = world.as_unsafe_world_cell();
         let mut prespawned_receiver =
             unsafe { world_clone.world_mut() }.get_mut::<PreSpawnedReceiver>(receiver_entity);
-        // SAFETY: the rest of the function won't affect PreSpawnedReceiver
+        let mut authority_broker = server_entity
+            .and_then(|e| unsafe { world_clone.world_mut() }.get_mut::<AuthorityBroker>(e));
+        // SAFETY: the rest of the function won't use world to access PreSpawnedReceiver or AuthorityBroker
         let world = unsafe { world_clone.world_mut() };
 
         // NOTE: order matters here, because some components can depend on other entities.
@@ -788,7 +807,9 @@ impl GroupChannel {
         for (remote_entity, actions) in message.into_iter() {
             // spawn
             if let SpawnAction::Spawn {
+                #[cfg(feature = "prediction")]
                 predicted,
+                #[cfg(feature = "interpolation")]
                 interpolated,
                 prespawn,
             } = actions.spawn
@@ -810,6 +831,10 @@ impl GroupChannel {
                     })
                     .or(remote_entity_map.get_local(remote_entity))
                 {
+                    // if we received the entity from the remote, then we don't have authority over it
+                    if let Some(ref mut broker) = authority_broker {
+                        broker.owners.entry(local_entity).or_insert(Some(remote));
+                    }
                     if let Ok(mut local_entity) = world.get_entity_mut(local_entity) {
                         debug!(
                             "Received spawn for entity {:?} that already exists. This might be because of an authority transfer or prespawning.",
@@ -823,7 +848,9 @@ impl GroupChannel {
                         local_entity.remove::<PreSpawned>();
 
                         insert_sync_components(
+                            #[cfg(feature = "prediction")]
                             predicted,
+                            #[cfg(feature = "interpolation")]
                             interpolated,
                             &mut local_entity,
                             remote_tick,
@@ -855,17 +882,37 @@ impl GroupChannel {
                         receiver: receiver_entity,
                     },
                 ));
+                // if we received the entity from the remote, then we don't have authority over it
+                if let Some(ref mut broker) = authority_broker {
+                    broker.owners.insert(local_entity.id(), Some(remote));
+                }
+                if needs_authority {
+                    local_entity.insert(ReplicationState {
+                        per_sender_state: EntityIndexMap::from([(
+                            receiver_entity,
+                            PerSenderReplicationState::without_authority(),
+                        )]),
+                    });
+                }
+
                 debug!(
                     "Received entity spawn for remote entity {remote_entity:?}. Spawned local entity {:?}",
                     local_entity.id()
                 );
-                insert_sync_components(predicted, interpolated, &mut local_entity, remote_tick);
+                insert_sync_components(
+                    #[cfg(feature = "prediction")]
+                    predicted,
+                    #[cfg(feature = "interpolation")]
+                    interpolated,
+                    &mut local_entity,
+                    remote_tick,
+                );
 
                 if !is_default_group {
                     self.local_entities.insert(local_entity.id());
                 }
                 remote_entity_map.insert(remote_entity, local_entity.id());
-                debug!("Updated remote entity map: {:?}", remote_entity_map);
+                trace!("Updated remote entity map: {:?}", remote_entity_map);
             }
         }
 
@@ -912,11 +959,13 @@ impl GroupChannel {
             let interpolated = local_entity_mut.get::<Interpolated>().is_some();
 
             // the local Sender has authority over the entity, so we don't want to accept the updates
-            if authority_map
-                .is_some_and(|a| a.get(&local_entity).is_some_and(|status| status.authority))
+            if local_entity_mut
+                .get::<ReplicationState>()
+                .as_ref()
+                .is_some_and(|s| s.has_authority(receiver_entity))
             {
                 trace!(
-                    "Ignored a replication action received from peer {:?} that does not have authority over the entity: {:?}",
+                    "Ignored a replication action received from peer {:?} since the receiver has authority over the entity: {:?}",
                     remote, entity
                 );
                 continue;
@@ -988,13 +1037,13 @@ impl GroupChannel {
     pub(crate) fn apply_updates_message(
         &mut self,
         world: &mut World,
+        receiver_entity: Entity,
         remote: PeerId,
         component_registry: &ComponentRegistry,
         remote_tick: Tick,
         is_history: bool,
         message: UpdatesMessage,
         remote_entity_map: &mut RemoteEntityMap,
-        authority_map: Option<&EntityIndexMap<ReplicationStatus>>,
     ) {
         let group_id = message.group_id;
         let is_default_group = group_id == ReplicationGroupId(0);
@@ -1035,11 +1084,13 @@ impl GroupChannel {
             let interpolated = local_entity_mut.get::<Interpolated>().is_some();
 
             // the local Sender has authority over the entity, so we don't want to accept the updates
-            if authority_map
-                .is_some_and(|a| a.get(&local_entity).is_some_and(|status| status.authority))
+            if local_entity_mut
+                .get::<ReplicationState>()
+                .as_ref()
+                .is_some_and(|s| s.has_authority(receiver_entity))
             {
                 trace!(
-                    "Ignored a replication action received from peer {:?} that does not have authority over the entity: {:?}",
+                    "Ignored a replication action received from peer {:?} since the receiver has authority over the entity: {:?}",
                     remote, entity
                 );
                 continue;

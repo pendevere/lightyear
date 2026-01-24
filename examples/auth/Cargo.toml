@@ -1,6 +1,10 @@
 [package]
 name = "auth"
+<<<<<<< HEAD
 version = "0.25.5"
+=======
+version = "0.26.1"
+>>>>>>> upstream/main
 authors = ["Charles Bournhonesque <charlesbour@gmail.com>"]
 edition = "2021"
 description = "Examples for the lightyearServer-client networking library for the Bevy game engine"
@@ -25,7 +29,7 @@ lightyear = { "workspace" = true, features = [
 lightyear_examples_common = { "workspace" = true, features = [
   "client",
   "server",
-  "gui",
+  "gui2d",
   "netcode",
   "udp",
 ] }

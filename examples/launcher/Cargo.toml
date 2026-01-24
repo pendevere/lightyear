@@ -1,6 +1,10 @@
 [package]
 name = "launcher"
+<<<<<<< HEAD
 version = "0.25.5"
+=======
+version = "0.26.1"
+>>>>>>> upstream/main
 edition = "2021"
 license = "MIT OR Apache-2.0"
 publish = false
@@ -22,12 +26,21 @@ lightyear = { path = "../../lightyear", features = [
   "prediction",
   "interpolation",
   "input_native",
+<<<<<<< HEAD
 ] }
 lightyear_examples_common = { path = "../common", features = [
   "client",
   "server",
   "gui",
 ] } # Added common
+=======
+] }
+lightyear_examples_common = { path = "../common", features = [
+  "client",
+  "server",
+  "gui2d",
+] }
+>>>>>>> upstream/main
 
 # utils
 rand.workspace = true

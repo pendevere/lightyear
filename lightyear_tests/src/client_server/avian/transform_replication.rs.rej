@@ -1,0 +1,53 @@
+diff a/lightyear_tests/src/client_server/avian/transform_replication.rs b/lightyear_tests/src/client_server/avian/transform_replication.rs	(rejected hunks)
+@@ -1,11 +1,14 @@
+ use crate::stepper::{ClientServerStepper, StepperConfig};
+ use approx::assert_relative_eq;
++use avian2d::math::Vector;
+ use avian2d::prelude::*;
+ use bevy::prelude::*;
++use core::time::Duration;
+ use lightyear::avian2d::plugin::AvianReplicationMode;
++use lightyear::frame_interpolation::FrameInterpolate;
+ use lightyear_connection::network_target::NetworkTarget;
+ use lightyear_messages::MessageManager;
+-use lightyear_replication::prelude::{Replicate, ReplicationGroup};
++use lightyear_replication::prelude::*;
+ use test_log::test;
+ 
+ /// The order is:
+@@ -17,17 +20,24 @@ use test_log::test;
+ /// in FixedUpdate is not correct, since it gets updated via TransformToPosition.
+ /// FrameInterpolation restores the correct value of Position/Rotation before FixedUpdate.
+ #[test]
+-fn test_replicate_position() {
++fn test_replicate_transform_rigid_body() {
+     let mut config = StepperConfig::single();
+     config.avian_mode = AvianReplicationMode::Transform;
+     let mut stepper = ClientServerStepper::from_config(config);
+ 
++    // add RigidBody on the client since it's not replicated
++    stepper
++        .client_app()
++        .add_observer(|trigger: On<Add, Replicated>, mut commands: Commands| {
++            commands.entity(trigger.entity).insert(RigidBody::Kinematic);
++        });
++
+     let server_parent = stepper
+         .server_app
+         .world_mut()
+         .spawn((
+             Replicate::to_clients(NetworkTarget::All),
+-            RigidBody::Dynamic,
++            RigidBody::Kinematic,
+             Transform::from_xyz(1.0, 0.0, 0.0),
+             ReplicationGroup::new_id(3),
+         ))
+@@ -37,7 +47,7 @@ fn test_replicate_position() {
+         .world_mut()
+         .spawn((
+             ChildOf(server_parent),
+-            RigidBody::Dynamic,
++            RigidBody::Kinematic,
+             Transform::from_xyz(2.0, 0.0, 0.0),
+             ReplicationGroup::new_id(3),
+         ))

@@ -1,0 +1,10 @@
+diff a/benches/compiletime/Cargo.toml b/benches/compiletime/Cargo.toml	(rejected hunks)
+@@ -8,7 +8,7 @@ rust-version.workspace = true
+ license.workspace = true
+ 
+ [dependencies]
+-lightyear = { workspace = true, features = ["replication"]}
++lightyear = { workspace = true, features = ["replication"] }
+ bevy.workspace = true
+ serde.workspace = true
+ 

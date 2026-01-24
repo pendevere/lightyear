@@ -1,0 +1,229 @@
+diff a/lightyear_avian/src/plugin.rs b/lightyear_avian/src/plugin.rs	(rejected hunks)
+@@ -122,7 +122,7 @@ impl Plugin for LightyearAvianPlugin {
+             AvianReplicationMode::Position => {
+                 if !self.update_syncs_manually {
+                     // TODO: causes issues if no FrameInterpolation is enabled, because we don't override the transform->position with the correct Position
+-                    //  (for example in case a rollback updates Position, that change will be overriden by the transform->position)
++                    //  (for example in case a rollback updates Position, that change will be overridden by the transform->position)
+                     LightyearAvianPlugin::sync_transform_to_position(app, RunFixedMainLoop);
+ 
+                     // In case we do the TransformToPosition sync in RunFixedMainLoop, do it BEFORE
+@@ -144,6 +144,13 @@ impl Plugin for LightyearAvianPlugin {
+                     // LightyearAvianPlugin::sync_transform_to_position(app, FixedPostUpdate);
+                     // LightyearAvianPlugin::sync_position_to_transform(app, FixedPostUpdate);
+                 }
++                // We need to manually update the Position of child colliders after physics run
++                // since avian doesn't do it
++                app.add_systems(
++                    RunFixedMainLoop,
++                    LightyearAvianPlugin::update_child_collider_position
++                        .in_set(RunFixedMainLoopSystems::AfterFixedMainLoop),
++                );
+ 
+                 app.configure_sets(
+                     FixedPostUpdate,
+@@ -195,6 +202,14 @@ impl Plugin for LightyearAvianPlugin {
+                     );
+                     LightyearAvianPlugin::sync_position_to_transform(app, FixedPostUpdate);
+                 }
++                // We need to manually update the Position of child colliders after physics run
++                // since avian doesn't do it.
++                // Runs after physics because the Parent's Position must be updated.
++                app.add_systems(
++                    RunFixedMainLoop,
++                    LightyearAvianPlugin::update_child_collider_position
++                        .in_set(RunFixedMainLoopSystems::AfterFixedMainLoop),
++                );
+ 
+                 app.configure_sets(
+                     FixedPostUpdate,
+@@ -236,6 +251,15 @@ impl Plugin for LightyearAvianPlugin {
+                     // but the user operates on Transform
+                     LightyearAvianPlugin::sync_transform_to_position(app, FixedPostUpdate);
+                     LightyearAvianPlugin::sync_position_to_transform(app, FixedPostUpdate);
++                    // make sure the child collider's position is updated before running
++                    // PositionToTransform (otherwise the child's Position would not be correct
++                    // when running PositionToTransform)
++                    app.add_systems(
++                        FixedPostUpdate,
++                        LightyearAvianPlugin::update_child_collider_position
++                            .in_set(PhysicsTransformSystems::PositionToTransform)
++                            .before(position_to_transform),
++                    );
+                 }
+                 app.configure_sets(
+                     FixedPostUpdate,
+@@ -288,6 +312,16 @@ impl Plugin for LightyearAvianPlugin {
+ impl LightyearAvianPlugin {
+     fn sync_transform_to_position(app: &mut App, schedule: impl ScheduleLabel) {
+         let schedule = schedule.intern();
++        // also add the system ordering for FixedPostUpdate (for ColliderTransformPlugin)
++        app.configure_sets(
++            FixedPostUpdate,
++            (
++                PhysicsTransformSystems::Propagate,
++                PhysicsTransformSystems::TransformToPosition,
++            )
++                .chain()
++                .in_set(PhysicsSystems::Prepare),
++        );
+         // Manually propagate Transform to GlobalTransform before running physics
+         app.configure_sets(
+             schedule,
+@@ -339,10 +373,15 @@ impl LightyearAvianPlugin {
+         // app.add_systems(PreUpdate, Self::position_rotation_to_transform
+         //     .after(ReplicationSystems::Receive));
+ 
++        app.configure_sets(
++            FixedPostUpdate,
++            PhysicsTransformSystems::PositionToTransform.in_set(PhysicsSystems::Writeback),
++        );
+         app.configure_sets(
+             schedule,
+             PhysicsTransformSystems::PositionToTransform.in_set(PhysicsSystems::Writeback),
+         );
++        // app.add_observer(Self::add_transform);
+         app.add_systems(
+             schedule,
+             (position_to_transform, Self::add_transform)
+@@ -351,6 +390,98 @@ impl LightyearAvianPlugin {
+         );
+     }
+ 
++    // /// Add Transform only when Position/Rotation are both present and Transform is not.
++    // /// This is necessary because the PositionToTransform systems require `Transform`.
++    // ///
++    // /// Note, this is will only work is `ChildOf` is inserted at the same time or before
++    // /// `Position/Rotation`.
++    // fn add_transform(
++    //     trigger: On<Add, (Position, Rotation)>,
++    //     query: Query<(&Position, &Rotation, Option<&ChildOf>), Without<Transform>>,
++    //     parents: Query<(
++    //         Option<&GlobalTransform>,
++    //         Option<&Position>,
++    //         Option<&Rotation>,
++    //     )>,
++    //     mut commands: Commands,
++    // ) {
++    //     let entity = trigger.entity;
++    //     if let Ok((pos, rot, parent)) = query.get(entity) {
++    //         let mut transform = Transform::default();
++    //         #[cfg(feature = "2d")]
++    //         if let Some(&ChildOf(parent)) = parent {
++    //             if let Ok((parent_global_transform, parent_pos, parent_rot)) = parents.get(parent) {
++    //                 // Compute the global transform of the parent using its Position and Rotation
++    //                 let parent_transform = parent_global_transform
++    //                     .unwrap_or(&GlobalTransform::IDENTITY)
++    //                     .compute_transform();
++    //                 let parent_pos = parent_pos.map_or(parent_transform.translation, |pos| {
++    //                     pos.f32().extend(parent_transform.translation.z)
++    //                 });
++    //                 let parent_rot = parent_rot.map_or(parent_transform.rotation, |rot| {
++    //                     Quaternion::from(*rot).f32()
++    //                 });
++    //                 let parent_scale = parent_transform.scale;
++    //                 let parent_transform = Transform::from_translation(parent_pos)
++    //                     .with_rotation(parent_rot)
++    //                     .with_scale(parent_scale);
++    //
++    //                 // The new local transform of the child body,
++    //                 // computed from the its global transform and its parents global transform
++    //                 let new_transform = GlobalTransform::from(
++    //                     Transform::from_translation(
++    //                         pos.f32().extend(parent_transform.translation.z),
++    //                     )
++    //                     .with_rotation(Quaternion::from(*rot).f32()),
++    //                 )
++    //                 .reparented_to(&GlobalTransform::from(parent_transform));
++    //
++    //                 transform.translation = new_transform.translation;
++    //                 transform.rotation = new_transform.rotation;
++    //             }
++    //         } else {
++    //             transform.translation = pos.f32().extend(transform.translation.z);
++    //             transform.rotation = Quaternion::from(*rot).f32();
++    //         }
++    //
++    //         #[cfg(feature = "3d")]
++    //         if let Some(&ChildOf(parent)) = parent {
++    //             if let Ok((parent_global_transform, parent_pos, parent_rot)) = parents.get(parent) {
++    //                 // Compute the global transform of the parent using its Position and Rotation
++    //                 let parent_transform = parent_global_transform
++    //                     .unwrap_or(&GlobalTransform::IDENTITY)
++    //                     .compute_transform();
++    //                 let parent_pos =
++    //                     parent_pos.map_or(parent_transform.translation, |pos| pos.f32());
++    //                 let parent_rot = parent_rot.map_or(parent_transform.rotation, |rot| rot.f32());
++    //                 let parent_scale = parent_transform.scale;
++    //                 let parent_transform = Transform::from_translation(parent_pos)
++    //                     .with_rotation(parent_rot)
++    //                     .with_scale(parent_scale);
++    //
++    //                 // The new local transform of the child body,
++    //                 // computed from the its global transform and its parents global transform
++    //                 let new_transform = GlobalTransform::from(
++    //                     Transform::from_translation(pos.f32()).with_rotation(rot.f32()),
++    //                 )
++    //                 .reparented_to(&GlobalTransform::from(parent_transform));
++    //
++    //                 transform.translation = new_transform.translation;
++    //                 transform.rotation = new_transform.rotation;
++    //             }
++    //         } else {
++    //             transform.translation = pos.f32();
++    //             transform.rotation = rot.f32();
++    //         }
++    //
++    //         trace!(
++    //             ?transform,
++    //             "Adding transform because Position/Rotation were added for {entity:?}"
++    //         );
++    //         commands.entity(entity).insert(transform);
++    //     };
++    // }
++
+     /// Add Transform only when Position/Rotation are both present and Transform is not.
+     /// This is necessary because the PositionToTransform systems require `Transform`
+     ///
+@@ -448,4 +579,41 @@ impl LightyearAvianPlugin {
+             commands.entity(entity).insert(transform);
+         });
+     }
++
++    /// Update the child's Position based on the paren't Position and the child's Transform.
++    ///
++    /// In avian, this is done in PhysicsSystems::First, so we need to manually run it
++    /// after PhysicsSystems run to have an accurate Position of child entities
++    /// for replication
++    #[allow(clippy::type_complexity)]
++    pub fn update_child_collider_position(
++        mut collider_query: Query<
++            (
++                &ColliderTransform,
++                &mut Position,
++                &mut Rotation,
++                &ColliderOf,
++            ),
++            Without<RigidBody>,
++        >,
++        rb_query: Query<(&Position, &Rotation), (With<RigidBody>, With<Children>)>,
++    ) {
++        for (collider_transform, mut position, mut rotation, collider_of) in &mut collider_query {
++            let Ok((rb_pos, rb_rot)) = rb_query.get(collider_of.body) else {
++                continue;
++            };
++
++            position.0 = rb_pos.0 + rb_rot * collider_transform.translation;
++            #[cfg(feature = "2d")]
++            {
++                *rotation = *rb_rot * collider_transform.rotation;
++            }
++            #[cfg(feature = "3d")]
++            {
++                *rotation = (rb_rot.0 * collider_transform.rotation.0)
++                    .normalize()
++                    .into();
++            }
++        }
++    }
+ }

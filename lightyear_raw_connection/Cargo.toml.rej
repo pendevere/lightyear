@@ -1,0 +1,13 @@
+diff a/lightyear_raw_connection/Cargo.toml b/lightyear_raw_connection/Cargo.toml	(rejected hunks)
+@@ -9,10 +9,7 @@ description = "Connection layer that directly uses the underlying IO"
+ repository = "https://github.com/cBournhonesque/lightyear"
+ 
+ [features]
+-std = [
+-    "lightyear_link/std",
+-    "lightyear_transport/std",
+-]
++std = ["lightyear_link/std", "lightyear_transport/std"]
+ default = []
+ client = ["lightyear_connection/client"]
+ server = ["lightyear_connection/server"]

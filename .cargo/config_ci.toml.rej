@@ -1,0 +1,8 @@
+diff a/.cargo/config_ci.toml b/.cargo/config_ci.toml	(rejected hunks)
+@@ -9,4 +9,4 @@ opt-level = 1
+ opt-level = 3
+ 
+ [target.x86_64-pc-windows-msvc]
+-linker = "rust-lld.exe"
+\ No newline at end of file
++linker = "rust-lld.exe"

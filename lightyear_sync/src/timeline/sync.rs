@@ -10,7 +10,7 @@ use lightyear_connection::client::{Connected, Disconnected};
 use lightyear_connection::host::HostClient;
 use lightyear_core::prelude::{LocalTimeline, NetworkTimelinePlugin};
 use lightyear_core::tick::TickDuration;
-use lightyear_core::time::{Overstep, TickDelta, TickInstant};
+use lightyear_core::time::{Overstep, TickInstant};
 use lightyear_core::timeline::{NetworkTimeline, SyncEvent};
 #[allow(unused_imports)]
 use tracing::{debug, info, trace};
@@ -35,6 +35,7 @@ pub trait SyncedTimeline: NetworkTimeline {
     fn sync_objective<Remote: SyncTargetTimeline>(
         &self,
         other: &Remote,
+        config: &Self::Config,
         ping_manager: &PingManager,
         tick_duration: Duration,
     ) -> TickInstant;
@@ -52,6 +53,7 @@ pub trait SyncedTimeline: NetworkTimeline {
     fn sync<Remote: SyncTargetTimeline>(
         &mut self,
         main: &Remote,
+        config: &Self::Config,
         ping_manager: &PingManager,
         tick_duration: Duration,
     ) -> Option<i16>;
@@ -133,6 +135,23 @@ impl Default for SyncConfig {
     }
 }
 
+#[derive(Debug, Reflect)]
+pub struct SyncContext {
+    /// How many consecutive errors have we seen that are in the same direction
+    pub consecutive_errors: u8,
+    /// Sign of the previous error
+    pub previous_error_sign: bool,
+}
+
+impl Default for SyncContext {
+    fn default() -> Self {
+        Self {
+            consecutive_errors: 0,
+            previous_error_sign: true,
+        }
+    }
+}
+
 #[derive(Debug)]
 pub enum SyncAdjustment {
     Resync,
@@ -140,25 +159,25 @@ pub enum SyncAdjustment {
     DoNothing,
 }
 
-impl SyncConfig {
-    pub fn speed_adjustment(&mut self, offset: f32) -> SyncAdjustment {
+impl SyncContext {
+    pub fn speed_adjustment(&mut self, config: &SyncConfig, offset: f32) -> SyncAdjustment {
         let current_error_sign = offset.is_sign_positive();
         let previous_error_sign = self.previous_error_sign;
         self.previous_error_sign = current_error_sign;
-        if offset.abs() > self.max_error_margin {
+        if offset.abs() > config.max_error_margin {
             self.consecutive_errors = 0;
             SyncAdjustment::Resync
-        } else if offset.abs() > self.error_margin {
+        } else if offset.abs() > config.error_margin {
             self.consecutive_errors = self.consecutive_errors.saturating_add(1);
             // skip if we haven't seen enough consecutive errors in the same direction
             if (current_error_sign ^ previous_error_sign)
-                || self.consecutive_errors < self.consecutive_errors_threshold
+                || self.consecutive_errors < config.consecutive_errors_threshold
             {
                 self.previous_error_sign = current_error_sign;
                 return SyncAdjustment::DoNothing;
             }
-            let base_factor = self.speedup_factor - 1.0;
-            let error_ratio = (offset.abs() / self.max_error_margin).clamp(0.0, 1.0);
+            let base_factor = config.speedup_factor - 1.0;
+            let error_ratio = (offset.abs() / config.max_error_margin).clamp(0.0, 1.0);
 
             // Apply progressively stronger adjustment as error increases
             let adjustment = 1.0 + (base_factor * error_ratio * 2.0);
@@ -190,9 +209,10 @@ impl<Synced: SyncedTimeline, Remote: SyncTargetTimeline, const DRIVING: bool>
     /// On connection, reset the Synced timeline.
     pub(crate) fn handle_connect(
         trigger: On<Add, Connected>,
-        mut query: Query<(&mut Synced, &LocalTimeline)>,
+        local_timeline: Res<LocalTimeline>,
+        mut query: Query<&mut Synced>,
     ) {
-        if let Ok((mut timeline, local_timeline)) = query.get_mut(trigger.entity) {
+        if let Ok(mut timeline) = query.get_mut(trigger.entity) {
             timeline.reset();
             if DRIVING {
                 trace!("Set Driving timeline tick to LocalTimeline");
@@ -218,16 +238,18 @@ impl<Synced: SyncedTimeline, Remote: SyncTargetTimeline, const DRIVING: bool>
     /// Synchronize the driving timeline's phase with the local simulation phase
     /// derived from [`LocalTimeline`] and [`Time<Fixed>`].
     ///
-    /// This runs once per frame before [`sync_timelines`] for driving timelines.
+    /// This runs once per frame before `sync_timelines` for driving timelines.
     pub(crate) fn sync_from_local_timeline(
+        local_timeline: Res<LocalTimeline>,
         fixed_time: Res<Time<Fixed>>,
-        mut query: Query<(&LocalTimeline, &mut Synced)>,
+        mut query: Query<&mut Synced>,
     ) {
+        let tick = local_timeline.tick();
         let overstep = fixed_time.overstep_fraction();
-        query.iter_mut().for_each(|(local_timeline, mut synced)| {
+        query.iter_mut().for_each(|mut synced| {
             // Desired phase: LocalTimeline.tick + Time<Fixed> overstep.
             synced.set_now(TickInstant::from_tick_and_overstep(
-                local_timeline.tick(),
+                tick,
                 Overstep::from_f32(overstep),
             ));
         });
@@ -258,8 +280,8 @@ impl<Synced: SyncedTimeline, Remote: SyncTargetTimeline, const DRIVING: bool>
             (
                 Entity,
                 &mut Synced,
+                &Synced::Config,
                 &Remote,
-                &mut LocalTimeline,
                 &PingManager,
                 Has<IsSynced<Synced>>,
             ),
@@ -267,29 +289,50 @@ impl<Synced: SyncedTimeline, Remote: SyncTargetTimeline, const DRIVING: bool>
         >,
     ) {
         // TODO: return early if we haven't received any remote packets? (nothing to sync to)
-        query.iter_mut().for_each(|(entity, mut sync_timeline, main_timeline, mut local_timeline, ping_manager, has_is_synced)| {
-            trace!(?entity, ?has_is_synced, "In SyncTimelines from {:?} to {:?}", DebugName::type_name::<Synced>(), DebugName::type_name::<Remote>());
-            // return early if the remote timeline hasn't received any packets
-            if !main_timeline.received_packet() {
-                return;
-            }
-            if !has_is_synced && sync_timeline.is_synced()  {
-                debug!("Timeline {:?} is synced to {:?}", DebugName::type_name::<Synced>(), DebugName::type_name::<Remote>());
-                commands.entity(entity).insert(IsSynced::<Synced>::default());
-            }
-            if let Some(tick_delta) = sync_timeline.sync(main_timeline, ping_manager, tick_duration.0) {
-                // if it's the driving pipeline, also update the LocalTimeline
-                if DRIVING {
-                    let local_tick = local_timeline.tick();
-                    let synced_tick = sync_timeline.tick();
-                    local_timeline.apply_delta(TickDelta::from_i16(tick_delta));
-                    debug!(
-                        ?local_tick, ?synced_tick, ?tick_delta, new_local_tick = ?local_timeline.tick(),
-                        "Apply delta to LocalTimeline from driving pipeline {:?}'s SyncEvent", DebugName::type_name::<Synced>());
+        query.iter_mut().for_each(
+            |(entity, mut sync_timeline, config, main_timeline, ping_manager, has_is_synced)| {
+                trace!(
+                    ?entity,
+                    ?has_is_synced,
+                    "In SyncTimelines from {:?} to {:?}",
+                    DebugName::type_name::<Synced>(),
+                    DebugName::type_name::<Remote>()
+                );
+                // return early if the remote timeline hasn't received any packets
+                if !main_timeline.received_packet() {
+                    return;
                 }
-                commands.trigger(SyncEvent::<Synced::Context>::new(entity, tick_delta));
-            }
-        })
+                if !has_is_synced && sync_timeline.is_synced() {
+                    debug!(
+                        "Timeline {:?} is synced to {:?}",
+                        DebugName::type_name::<Synced>(),
+                        DebugName::type_name::<Remote>()
+                    );
+                    commands
+                        .entity(entity)
+                        .insert(IsSynced::<Synced>::default());
+                }
+                if let Some(tick_delta) =
+                    sync_timeline.sync(main_timeline, config, ping_manager, tick_duration.0)
+                {
+                    // if it's the driving pipeline, also update the LocalTimeline in `handle_sync_event`
+                    commands.trigger(SyncEvent::<Synced::Config>::new(entity, tick_delta));
+                }
+            },
+        )
+    }
+
+    pub(crate) fn handle_sync_event(
+        trigger: On<SyncEvent<Synced::Config>>,
+        mut local_timeline: ResMut<LocalTimeline>,
+    ) {
+        local_timeline.apply_delta(trigger.tick_delta);
+        let new_tick = local_timeline.tick();
+        debug!(
+            tick_delta = ?trigger.tick_delta,
+            ?new_tick,
+            "Apply delta to LocalTimeline from driving pipeline {:?}'s SyncEvent", DebugName::type_name::<Synced>()
+        );
     }
 }
 
@@ -324,6 +367,7 @@ impl<Synced: SyncedTimeline, Remote: SyncTargetTimeline, const DRIVING: bool> Pl
                     .before(Self::sync_timelines),
             );
             app.add_systems(Last, Self::update_virtual_time);
+            app.add_observer(Self::handle_sync_event);
         }
     }
 }

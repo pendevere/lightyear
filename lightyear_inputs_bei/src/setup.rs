@@ -1,27 +1,31 @@
 use bevy_app::App;
 use bevy_ecs::prelude::*;
 use bevy_ecs::relationship::Relationship;
-use bevy_enhanced_input::context::ExternallyMocked;
 use bevy_utils::prelude::DebugName;
 #[cfg(feature = "client")]
 use {
-    lightyear_connection::client::Client, lightyear_connection::host::HostClient,
+    bevy_enhanced_input::context::ExternallyMocked, lightyear_connection::client::Client,
     lightyear_replication::prelude::Replicate,
 };
 
 use bevy_enhanced_input::prelude::*;
-#[cfg(any(feature = "client", feature = "server"))]
-use lightyear_link::prelude::Server;
+#[cfg(all(feature = "client", feature = "server"))]
+use lightyear_connection::host::HostServer;
 use lightyear_replication::prelude::*;
 use lightyear_serde::SerializationError;
 use lightyear_serde::registry::SerializeFns;
 use lightyear_serde::writer::Writer;
 #[allow(unused_imports)]
 use tracing::{debug, info};
+#[cfg(any(feature = "client", feature = "server"))]
+use {
+    lightyear_connection::{host::HostClient, server::Started},
+    lightyear_link::prelude::Server,
+};
 #[cfg(feature = "server")]
 use {
-    lightyear_connection::host::HostServer, lightyear_inputs::server::ServerInputConfig,
-    lightyear_messages::MessageManager, lightyear_replication::prelude::ReplicateLike,
+    lightyear_inputs::server::ServerInputConfig, lightyear_messages::MessageManager,
+    lightyear_replication::prelude::ReplicateLike,
 };
 // TODO: ideally we would have an entity-mapped that is PreSpawn aware. If you include an entity
 //   that is PreSpawned, then in the entity-mapper we use a Query<Entity, With<PreSpawned>> to check the hash
@@ -64,7 +68,7 @@ impl InputRegistryPlugin {
     #[cfg(feature = "client")]
     pub(crate) fn add_action_of_replicate<C: Component>(
         trigger: On<Add, ActionOf<C>>,
-        server: Query<(), With<Server>>,
+        server: Query<(), (With<Server>, With<Started>)>,
         // we don't want to add Replicate on action entities that were already replicated
         // PreSpawned entities are replicated from server to client
         action: Query<&ActionOf<C>, (Without<Replicated>, Without<PreSpawned>)>,
@@ -88,7 +92,7 @@ impl InputRegistryPlugin {
         trigger: On<Add, ActionOf<C>>,
         query: Query<&ActionOf<C>, With<Replicated>>,
         mut host: Query<&mut MessageManager, With<HostClient>>,
-        _: Single<(), With<Server>>,
+        _: Single<(), (With<Server>, With<Started>)>,
         config: Res<ServerInputConfig<C>>,
         mut commands: Commands,
     ) {

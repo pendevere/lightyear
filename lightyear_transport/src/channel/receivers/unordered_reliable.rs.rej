@@ -1,0 +1,11 @@
+diff a/lightyear_transport/src/channel/receivers/unordered_reliable.rs b/lightyear_transport/src/channel/receivers/unordered_reliable.rs	(rejected hunks)
+@@ -5,7 +5,8 @@ use core::time::Duration;
+ use super::error::ChannelReceiveError;
+ use bytes::Bytes;
+ use lightyear_core::tick::Tick;
+-use tracing::trace;
++#[allow(unused_imports)]
++use tracing::{info, trace};
+ 
+ use crate::channel::receivers::ChannelReceive;
+ use crate::channel::receivers::fragment_receiver::FragmentReceiver;

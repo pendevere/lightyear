@@ -1,0 +1,17 @@
+diff a/lightyear_tests/src/stepper.rs b/lightyear_tests/src/stepper.rs	(rejected hunks)
+@@ -149,6 +149,7 @@ impl ClientServerStepper {
+         // NOTE: we add LogPlugin so that tracing works
+         server_app.add_plugins((
+             MinimalPlugins,
++            TransformPlugin,
+             StatesPlugin,
+             InputPlugin,
+             LogPlugin::default(),
+@@ -199,6 +200,7 @@ impl ClientServerStepper {
+         let mut client_app = App::new();
+         client_app.add_plugins((
+             MinimalPlugins,
++            TransformPlugin,
+             StatesPlugin,
+             InputPlugin,
+             LogPlugin::default(),

@@ -1,6 +1,10 @@
 [package]
 name = "client_replication"
+<<<<<<< HEAD
 version = "0.25.5"
+=======
+version = "0.26.1"
+>>>>>>> upstream/main
 authors = ["Charles Bournhonesque <charlesbour@gmail.com>"]
 edition = "2021"
 description = "Examples for the lightyearServer-client networking library for the Bevy game engine"
@@ -14,7 +18,11 @@ publish = false
 [features]
 default = ["client", "gui", "server", "netcode", "udp"]
 client = ["gui", "lightyear/client", "lightyear_examples_common/client"]
+<<<<<<< HEAD
 gui = ["lightyear_examples_common/gui"]
+=======
+gui = ["lightyear_examples_common/gui2d"]
+>>>>>>> upstream/main
 server = ["lightyear/server", "lightyear_examples_common/server"]
 netcode = ["lightyear_examples_common/netcode"]
 udp = [

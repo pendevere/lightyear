@@ -1,0 +1,10 @@
+diff a/lightyear_udp/Cargo.toml b/lightyear_udp/Cargo.toml	(rejected hunks)
+@@ -19,7 +19,7 @@ lightyear_link.workspace = true
+ 
+ aeronet_io.workspace = true
+ 
+-metrics = {workspace = true, optional = true}
++metrics = { workspace = true, optional = true }
+ tracing.workspace = true
+ 
+ # bevy

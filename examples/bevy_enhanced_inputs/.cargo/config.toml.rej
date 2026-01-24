@@ -1,0 +1,8 @@
+diff a/examples/bevy_enhanced_inputs/.cargo/config.toml b/examples/bevy_enhanced_inputs/.cargo/config.toml	(rejected hunks)
+@@ -12,4 +12,4 @@ opt-level = 3
+ 
+ # Enable only a small amount of optimization in debug mode
+ [profile.dev]
+-opt-level = 1
+\ No newline at end of file
++opt-level = 1

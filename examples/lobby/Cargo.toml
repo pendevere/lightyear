@@ -1,6 +1,10 @@
 [package]
 name = "lobby"
+<<<<<<< HEAD
 version = "0.25.5"
+=======
+version = "0.26.1"
+>>>>>>> upstream/main
 authors = ["Charles Bournhonesque <charlesbour@gmail.com>"]
 edition = "2021"
 description = "Examples for the lightyearServer-client networking library for the Bevy game engine"
@@ -21,7 +25,11 @@ client = [
   "lightyear/server",
   "lightyear_examples_common/server",
 ]
+<<<<<<< HEAD
 gui = ["lightyear_examples_common/gui"]
+=======
+gui = ["lightyear_examples_common/gui2d"]
+>>>>>>> upstream/main
 server = ["lightyear/server", "lightyear_examples_common/server"]
 netcode = ["lightyear_examples_common/netcode"]
 udp = ["lightyear_examples_common/udp", "lightyear/std", "lightyear/udp"]

@@ -1,0 +1,8 @@
+diff a/.gitignore b/.gitignore	(rejected hunks)
+@@ -10,4 +10,4 @@
+ **/CL2
+ **/SL
+ **/HL
+-.vscode
+\ No newline at end of file
++.vscode

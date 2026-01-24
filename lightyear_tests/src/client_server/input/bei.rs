@@ -10,16 +10,14 @@ use lightyear::input::bei::input_message::{ActionData, ActionsSnapshot, BEIState
 use lightyear::input::bei::prelude::BEIBuffer;
 use lightyear::input::input_message::ActionStateQueryData;
 use lightyear::input::input_message::ActionStateSequence;
-use lightyear_connection::client::Client;
 use lightyear_connection::network_target::NetworkTarget;
-use lightyear_core::prelude::{LocalTimeline, NetworkTimeline, Tick, Timeline};
+use lightyear_core::prelude::*;
 use lightyear_link::Link;
 use lightyear_link::prelude::LinkConditionerConfig;
 use lightyear_messages::MessageManager;
 use lightyear_prediction::diagnostics::PredictionMetrics;
 use lightyear_replication::prelude::{PredictionTarget, Replicate};
-use lightyear_sync::prelude::InputTimeline;
-use lightyear_sync::prelude::client::{Input, InputDelayConfig};
+use lightyear_sync::prelude::client::{InputDelayConfig, InputTimelineConfig};
 use test_log::test;
 use tracing::info;
 
@@ -98,10 +96,13 @@ fn test_actions_on_client_entity() {
 /// Check that ActionStates are stored correctly in the InputBuffer
 #[test]
 fn test_buffer_inputs_with_delay() {
-    let mut stepper = ClientServerStepper::from_config(StepperConfig::single());
-    stepper.client_mut(0).insert(InputTimeline(Timeline::from(
-        Input::default().with_input_delay(InputDelayConfig::fixed_input_delay(1)),
-    )));
+    let mut config = StepperConfig::single();
+    config.init = false;
+    let mut stepper = ClientServerStepper::from_config(config);
+    stepper.client_mut(0).insert(
+        InputTimelineConfig::default().with_input_delay(InputDelayConfig::fixed_input_delay(1)),
+    );
+    stepper.init();
     let server_entity = stepper
         .server_app
         .world_mut()
@@ -346,14 +347,13 @@ fn test_client_rollback() {
     // We rollback to client_tick - 1, because the first FixedPreUpdate will bring us to `client_tick`
     trigger_state_rollback(&mut stepper, client_tick - 1);
 
-    let assert_action_duration =
-        move |client: Single<&LocalTimeline, With<Client>>, query: Single<&ActionTime>| {
-            let tick = client.tick();
-            if tick == client_tick {
-                let action_time = query.into_inner();
-                assert_eq!(action_time.fired_secs, TICK_DURATION.as_secs_f32() * 2.0);
-            }
-        };
+    let assert_action_duration = move |timeline: Res<LocalTimeline>, query: Single<&ActionTime>| {
+        let tick = timeline.tick();
+        if tick == client_tick {
+            let action_time = query.into_inner();
+            assert_eq!(action_time.fired_secs, TICK_DURATION.as_secs_f32() * 2.0);
+        }
+    };
     stepper
         .client_app()
         .add_systems(FixedPostUpdate, assert_action_duration);
@@ -543,7 +543,6 @@ fn test_input_broadcasting_prediction() {
     // client0 + 3: server receives the input (with 2 ticks delay) and rebroadcasts it to client 1
     // client1 + 4: client 1 receives the input but cannot process it yet because it receives the input BEFORE it spawns the rebroadcasted Action entity
     // client1 + 5: client 1 checks rollback for tick (client1 + 4), there is a rollback because of mismatch.
-
     let action1 = stepper.client_apps[1]
         .world()
         .get::<Actions<BEIContext>>(client1_predicted)
