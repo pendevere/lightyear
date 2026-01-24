@@ -210,7 +210,6 @@ fn receive_input_message<S: ActionStateSequence>(
                             if let Ok(room) = rooms.get(*room) {
                                 sender.send_to_entities::<_, InputChannel>(
                                     &message,
-                                    server,
                                     room.clients.iter().filter(|e| **e != client_entity).copied()
                                 )?;
                             }
@@ -343,6 +342,6 @@ fn update_action_state<S: ActionStateSequence>(
         // we keep the current value in the InputBuffer so that if future messages are lost, we can still
         // fallback on the last known value
         input_buffer.pop(tick - history_depth);
-        // info!("Buffer lenght: {}", input_buffer.len());
+        // info!("Buffer length: {}", input_buffer.len());
     }
 }
