@@ -222,8 +222,8 @@ bevy_enhanced_input = { version = "0.22", features = ["serialize"] }
 leafwing-input-manager = { version = "0.20", default-features = false }
 
 # physics
-avian2d = { version = "0.5", default-features = false }
-avian3d = { version = "0.5", default-features = false }
+avian2d = { path = "../avian/crates/avian2d", default-features = false }
+avian3d = { path = "../avian/crates/avian3d", default-features = false }
 
 # gui debug ui
 bevy-inspector-egui = { version = "0.36", default-features = false, features = [
